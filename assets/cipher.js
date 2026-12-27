@@ -1,7 +1,6 @@
 /*
   The cipher cylinder: 13 wheels on an axle, each engraved with its own scrambled
-  alphabet. Turn the wheels until a message lines up. The US Army used one like it,
-  the M-94; Thomas Jefferson had described the idea long before.
+  alphabet. Turn the wheels until a message lines up.
 
   It is drawn by a single WebGL2 fragment shader that intersects each pixel's ray
   with the cylinder. There are no libraries, models or image files.
@@ -127,6 +126,7 @@ window.Cipher = (() => {
   uniform float uV[13];    // how far it moved while the shutter was open
   uniform float uLit[13];  // how settled it is
   uniform vec4 uBody;      // radius, left end, right end, turn of the knobs
+  uniform float uRush;     // how far the knobs turn per frame, in ridges
   uniform vec4 uLamp;      // main light x, height, overall power, slit brightness
   uniform vec2 uDof;       // focus distance, aperture
   uniform vec3 uPage;      // page colour, linear
@@ -241,22 +241,29 @@ window.Cipher = (() => {
     return col * (1. - .92 * smoothstep(.012 + w, .012 - w, edge));
   }
 
-  vec3 knob(vec3 p, vec3 v, float w, float x0, float x1, float outer){
+  vec3 knob(vec3 p, vec3 v, float w, float x0, float x1){
     vec3 nr = vec3(0., p.yz / RK), up = vec3(0., nr.z, -nr.y);
     float edge = min(p.x - x0, x1 - p.x), side = p.x - x0 < x1 - p.x ? -1. : 1.;
     float k = 1. - smoothstep(0., .07 + w, edge);
     vec3 n = normalize(nr + X * side * k);
-    float land = .16, inside = smoothstep(land - w, land + w + .01, edge), ao = 1.;
-    // Diamond knurl: two sets of V-grooves crossing, which leaves four-sided points
-    float a = (atan(p.y, p.z) + uBody.w) * 104. / TAU, b = p.x * 104. / (TAU * RK) * .62;
-    float g1 = fract(a + b), g2 = fract(a - b), h1 = min(g1, 1. - g1), h2 = min(g2, 1. - g2);
-    float blur = clamp(w / max(dot(nr, v), .12) / (TAU * RK / 104.) * 2.4, .07, 1.);
-    float s1 = smoothstep(-blur, blur, .5 - g1) * 2. - 1., s2 = smoothstep(-blur, blur, .5 - g2) * 2. - 1.;
-    float pick = smoothstep(-blur * .6, blur * .6, h1 - h2);
-    vec3 g = mix(s1 * normalize(up + X * .62), s2 * normalize(up - X * .62), pick);
-    n = normalize(n - g * inside * .8 * (1. - blur * .8));
-    ao = mix(1., mix(mix(.25, 1., smoothstep(0., .3, min(h1, h2))), .62, blur), inside);
-    return shine(p, n, v, mix(.075, .22, k * k), .09 + .1 * blur * inside) * ao + .03 * (.12 * wash(p, n) + beam(p, nr) * .8) * ao;
+    float land = .16, inside = smoothstep(land - w, land + w + .01, edge);
+    // Diamond knurl: two sets of grooves crossing. The points between them are rounded and
+    // satin, so light rolls over each one. Flat faces flash on and off, which looks like pixels.
+    float a0 = (atan(p.y, p.z) + uBody.w) * 104. / TAU, b = p.x * 104. / (TAU * RK) * .62;
+    float px = w / max(dot(nr, v), .12) / (TAU * RK / 104.) * 2., show = inside * (1. - smoothstep(.35, 1.1, px));
+    vec3 d1 = normalize(up + X * .62), d2 = normalize(up - X * .62), sum = vec3(0.);
+    // Turning: average each point over the distance it moves. The light stays put, only the texture blurs.
+    float smear = min(uRush * 2.2, 1.); int S = smear > .01 ? 8 : 1;
+    for (int s = 0; s < S; s++){
+      float a = a0 + ((float(s) + .5) / float(S) - .5) * smear;
+      float g1 = fract(a + b), g2 = fract(a - b), t1 = 1. - abs(2. * g1 - 1.), t2 = 1. - abs(2. * g2 - 1.);
+      float q1 = pow(t1 * (2. - t1), 3.), q2 = pow(t2 * (2. - t2), 3.), pick = q1 / (q1 + q2 + 1e-5);
+      float s1 = (1. - 2. * g1) * smoothstep(0., .08 + px, t1), s2 = (1. - 2. * g2) * smoothstep(0., .08 + px, t2);
+      vec3 m = normalize(n - mix(s1 * d1, s2 * d2, pick) * .3 * show);
+      float ao = mix(1., mix(.68, mix(.25, 1., smoothstep(0., .45 + px, min(t1, t2))), show), inside);
+      sum += (shine(p, m, v, mix(mix(.075, .05, inside), .22, k * k), mix(.09, .3, inside)) + .03 * (.12 * wash(p, m) + beam(p, nr) * .8)) * ao;
+    }
+    return sum / float(S);
   }
 
   // End cap. The cutter leaves fine rings, so highlights smear along the radius.
@@ -320,7 +327,7 @@ window.Cipher = (() => {
 
     vec3 p = ro + rd * best, col = vec3(0.);
     float w = BLUR(best);
-    if (part == 2) col = p.x < 0. ? knob(p, v, w, k0, k1, -1.) : knob(p, v, w, k2, k3, 1.);
+    if (part == 2) col = p.x < 0. ? knob(p, v, w, k0, k1) : knob(p, v, w, k2, k3);
     else if (part == 3) col = face(p, v, w, rd.x > 0. ? -1. : 1., nz);
     else if (part == 4) col = shine(p, normalize(X * (rd.x > 0. ? -1. : 1.) + vec3(0., p.yz / RK) * .6), v, .08, .1) * .6;
     else {
@@ -434,8 +441,8 @@ window.Cipher = (() => {
     /* State */
     let dead = false, word = from, dpr = Math.min(devicePixelRatio || 1, 2), W = 0, H = 0, samples = 0;
     let clock = 0, last = 0, raf = 0, visible = true, simmer = false;
-    let power = still || bright ? 1 : 0, turn = 0, spin = 0, held = false, home = null, resting = 0, found = false, grabbed = 0;
-    const goal = { ...VIEW, ...view }, cam = { ...goal }, lamp = [0, 13.5], aim = [0, 0], tip = [0, 0];
+    let power = still || bright ? 1 : 0, turn = 0, was = 0, rush = 0, spin = 0, held = false, home = null, resting = 0, found = false, grabbed = 0;
+    const goal = { ...VIEW, ...view }, cam = { ...goal };
     const start = layout(from);
     const wheels = start.x.map((x, i) => { const a = ORDER[i].indexOf(start.letters[i]); return { x, tx: x, base: a, at: a, off: 0, vel: 0, ang: a, v: 0, lit: 1, dur: 0 }; });
 
@@ -471,7 +478,7 @@ window.Cipher = (() => {
       if (!held && (spin || turn)) {
         if (home) {
           const t = clamp((clock - home.t0) / 1.3); turn = home.from + (home.to - home.from) * roll(t);
-          if (t >= 1) { turn = 0; home = null; found = false; wheels.forEach(w => { w.ang = NaN; }); }
+          if (t >= 1) { turn = was = 0; home = null; found = false; wheels.forEach(w => { w.ang = NaN; }); }
         } else {
           turn += spin * dt; spin *= Math.exp(-dt * 3);
           if (Math.abs(spin) < 5) { const row = Math.round(turn); spin *= Math.exp(-dt * 8); turn += (row - turn) * ease(dt, 10); if (Math.abs(spin) < .05 && Math.abs(row - turn) < .004) { turn = row; spin = 0; } }
@@ -480,6 +487,9 @@ window.Cipher = (() => {
         busy = busy || !!spin || !!home || turn !== Math.round(turn);
       }
       if (held) busy = true;
+      // Speed of the grips, evened out over a few frames: the faster they turn, the more their texture blurs
+      const speed = Math.abs(turn - was) / dt; was = turn;
+      rush += (speed - rush) * ease(dt, speed > rush ? 24 : 7); if (rush < .05) rush = 0; else busy = true;
 
       const row = mod(Math.round(turn)), secret = word === FRONT && row === 13;
       wheels.forEach((w, i) => {
@@ -500,21 +510,20 @@ window.Cipher = (() => {
         const ang = raw - stop * Math.sin(raw * TAU) / TAU;
         w.v = Number.isNaN(w.ang) ? 0 : clamp((ang - w.ang) / dt * .0095, -3, 3);
         w.ang = ang; w.raw = raw;
-        const right = Math.abs(raw - w.at - Math.round(turn)) < .2 && (row === 0 || secret) && !(w.dur && pace > 5);
+        const right = Math.abs(raw - w.off - w.at - Math.round(turn)) < .2 && (row === 0 || secret) && !(w.dur && pace > 5);
         const lit = right ? 1 : .2, was = w.lit;
         w.lit += (lit - w.lit) * ease(dt, right ? 11 : 16); if (Math.abs(w.lit - lit) > .004) busy = true; else w.lit = lit;
       });
       if (secret && !found && !held && !spin) { found = true; rest(7); if (onfind) onfind(); }
 
-      // Camera and light trail the scroll and the pointer
+      // The camera trails the scroll. Neither it nor the light follows the pointer.
       for (const k in goal) { const d = goal[k] - cam[k]; if (Math.abs(d) > 1e-4) { cam[k] += d * ease(dt, 6.5); busy = true; } else cam[k] = goal[k]; }
-      for (const k of [0, 1]) { const d = aim[k] - tip[k]; if (Math.abs(d) > 5e-4) { tip[k] += d * ease(dt, 4); busy = true; } }
       return busy;
     }
 
     /* Camera, shared by the shader and by pointer picking */
     function rig() {
-      const az = (cam.az + tip[0] * 1.8) * RAD, el = (cam.el - tip[1] * 1.1) * RAD, tan = Math.tan(cam.lens * RAD / 2), dist = cam.span / 2 / tan;
+      const az = cam.az * RAD, el = cam.el * RAD, tan = Math.tan(cam.lens * RAD / 2), dist = cam.span / 2 / tan;
       const back = [Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)], n = Math.hypot(back[0], back[2]);
       const right = [back[2] / n, 0, -back[0] / n], up = cross(back, right), at = [cam.x, cam.y, cam.z * RADIUS];
       return { tan, dist, back, right, up, eye: at.map((c, i) => c + back[i] * dist) };
@@ -538,8 +547,8 @@ window.Cipher = (() => {
       gl.uniform4f(U.uView, c.tan, cam.sx, cam.sy, 2 * c.tan / w);
       gl.uniform1fv(U.uX, wheels.map(o => o.x)); gl.uniform1fv(U.uA, wheels.map(o => mod(o.ang || 0)));
       gl.uniform1fv(U.uV, wheels.map(o => o.v)); gl.uniform1fv(U.uLit, wheels.map(o => o.lit));
-      gl.uniform4f(U.uBody, RADIUS, wheels[0].x - .5, wheels[12].x + .5, turn / LETTERS * TAU);
-      gl.uniform4f(U.uLamp, tip[0] * 7, lamp[1] - tip[1] * 2.5, power * power * (3 - 2 * power), 1.15);
+      gl.uniform4f(U.uBody, RADIUS, wheels[0].x - .5, wheels[12].x + .5, turn / LETTERS * TAU); gl.uniform1f(U.uRush, rush * 104 / LETTERS / 60);
+      gl.uniform4f(U.uLamp, 0, 13.5, power * power * (3 - 2 * power), 1.15);
       gl.uniform2f(U.uDof, c.dist, cam.blur); gl.uniform3f(U.uPage, .0033, .0033, .0036);
 
       // While moving: one or two samples. At rest: keep averaging, so the picture sharpens.
@@ -591,11 +600,6 @@ window.Cipher = (() => {
       return { i: wheels.findIndex(w => Math.abs(w.x - x) <= .5), px: b.width / cam.span * ARC };
     }
     let prev = null, over = -1;
-    addEventListener('pointermove', e => {
-      if (still || !visible) return;
-      const b = canvas.getBoundingClientRect();
-      if (e.pointerType !== 'touch') { aim[0] = clamp((e.clientX - b.left) / b.width * 2 - 1, -1, 1); aim[1] = clamp((e.clientY - b.top) / b.height * 2 - 1, -1, 1); kick(); }
-    }, { passive: true });
     canvas.addEventListener('pointermove', e => {
       const hit = pick(e), dt = prev ? Math.max(4, e.timeStamp - prev.t) / 1000 : 1;
       if (held && prev) {
